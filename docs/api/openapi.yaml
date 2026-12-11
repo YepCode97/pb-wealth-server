@@ -1,0 +1,2145 @@
+openapi: 3.0.3
+info:
+  title: PB Wealth API Specification
+  version: 0.1.0
+  description: |
+    面向香港私人银行及财富管理客群的微信小程序与内容管理后台全量接口契约。
+    - 统一响应包装：`Result<T>`（`code=0` 成功，`40100` 未认证/令牌失效，`40400` 不存在或已下线）；仅 `/api/wx/callback/**` 原样返回文本。
+    - 多语言规范：C 端通过 Header `X-Lang`（`zh-HK` 默认 / `zh-CN` / `en`）传入；文章与活动严格按语种过滤，轮播/站点/FAQ/合规声明/推送标题缺失自动回退 `zh-HK`。
+    - 时间口径：香港时间 `UTC+8`，格式 `yyyy-MM-dd HH:mm:ss` 或 `yyyy-MM-dd`。
+
+servers:
+  - url: https://api.example.com
+    description: 生产/预发环境（经 Nginx 路由隔离）
+  - url: http://127.0.0.1:8080
+    description: 本地开发环境
+
+tags:
+  - name: MP-Auth & Bootstrap
+    description: 小程序静默会话、启动配置与合规声明门禁
+  - name: MP-Content
+    description: 小程序首页、洞察文章、活动与联系我们
+  - name: MP-Subscription
+    description: 不登录一键订阅、动态带参二维码引导与偏好语种同步
+  - name: WeChat-Callback
+    description: 微信服务号服务器验签与关注/取关事件回调
+  - name: Admin-Auth & Accounts
+    description: 后台登录安全、单角色账号管理与操作审计日志
+  - name: Admin-Content
+    description: 轮播图、首页品牌入口、文章管理与活动管理（一文三语）
+  - name: Admin-Push & Fans
+    description: 推送操作台、多语测试推送、失败补推与存量老粉手动同步
+  - name: Admin-Site & Legal
+    description: 联系信息、分语种品牌视频、FAQ 与含版本号合规声明
+  - name: Admin-Media
+    description: 图片与视频统一上传接口（LOCAL / 腾讯云 COS SPI）
+
+paths:
+  # ===========================================================================
+  # 小程序 C 端 (/api/mp/**)
+  # ===========================================================================
+  /api/mp/auth/silent-login:
+    post:
+      tags: [MP-Auth & Bootstrap]
+      operationId: mpSilentLogin
+      summary: 小程序静默登录换取匿名会话 Token
+      description: 仅通过 wx.login code 换取服务端签发的匿名会话 Token，不采集姓名、手机号、头像或昵称。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code:
+                  type: string
+                  description: wx.login 返回的临时登录凭证
+      responses:
+        '200':
+          description: 静默登录成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ResultEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/MpSilentLoginVO'
+
+  /api/mp/bootstrap:
+    get:
+      tags: [MP-Auth & Bootstrap]
+      operationId: mpBootstrap
+      summary: 小程序启动聚合配置（首屏重要声明版本号、固定栏目/标签三语字典、当前语种品牌视频）
+      parameters:
+        - $ref: '#/components/parameters/XLangHeader'
+      responses:
+        '200':
+          description: 启动配置
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ResultEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/MpBootstrapVO'
+
+  /api/mp/home:
+    get:
+      tags: [MP-Content]
+      operationId: mpHome
+      summary: 首页聚合数据（轮播≤5、置顶优先洞察/活动、品牌入口卡片；自动过滤已下线内容）
+      parameters:
+        - $ref: '#/components/parameters/XLangHeader'
+      responses:
+        '200':
+          description: 首页数据
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ResultEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/MpHomeVO'
+
+  /api/mp/articles:
+    get:
+      tags: [MP-Content]
+      operationId: mpListArticles
+      summary: 洞察-投资观点混排分页列表（按当前语种严格过滤）
+      parameters:
+        - $ref: '#/components/parameters/XLangHeader'
+        - name: columnCode
+          in: query
+          schema: { type: string }
+          description: 第一行固定栏目编码（为空表示全部）
+        - name: tagCode
+          in: query
+          schema: { type: string }
+          description: 第二行固定标签编码（为空表示全部）
+        - $ref: '#/components/parameters/PageNoParam'
+        - $ref: '#/components/parameters/PageSizeParam'
+      responses:
+        '200':
+          description: 分页文章列表
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ResultEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/PageMpArticleSummary'
+
+  /api/mp/articles/{id}:
+    get:
+      tags: [MP-Content]
+      operationId: mpGetArticleDetail
+      summary: 获取后台文章详情（含 24h 防刷阅读量递增与同栏目 2~3 篇延伸阅读）
+      description: 若文章已下线或无当前语种版本，返回 code=40400 供小程序渲染统一兜底页。
+      security:
+        - MpAnonToken: []
+      parameters:
+        - $ref: '#/components/parameters/XLangHeader'
+        - $ref: '#/components/parameters/IdPathParam'
+      responses:
+        '200':
+          description: 文章详情
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ResultEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/MpArticleDetailVO'
+
+  /api/mp/articles/{id}/read:
+    post:
+      tags: [MP-Content]
+      operationId: mpRecordArticleRead
+      summary: 公众号原文中转页阅读计数并返回原文链接（24h 防刷去重）
+      security:
+        - MpAnonToken: []
+      parameters:
+        - $ref: '#/components/parameters/XLangHeader'
+        - $ref: '#/components/parameters/IdPathParam'
+      responses:
+        '200':
+          description: 计数并获取跳转原文链接
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ResultEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        required: [articleId, mpArticleUrl, viewCount]
+                        properties:
+                          articleId: { type: string }
+                          title: { type: string }
+                          coverUrl: { type: string }
+                          mpArticleUrl: { type: string }
+                          viewCount: { type: integer, format: int64 }
+
+  /api/mp/activities:
+    get:
+      tags: [MP-Content]
+      operationId: mpListActivities
+      summary: 洞察-活动分页列表（按香港时间 UTC+8 自动归组：即将举行升序 / 往期活动降序）
+      parameters:
+        - $ref: '#/components/parameters/XLangHeader'
+        - name: group
+          in: query
+          required: true
+          schema:
+            $ref: '#/components/schemas/ActivityGroup'
+        - $ref: '#/components/parameters/PageNoParam'
+        - $ref: '#/components/parameters/PageSizeParam'
+      responses:
+        '200':
+          description: 活动分页列表
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ResultEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/PageMpActivitySummary'
+
+  /api/mp/activities/{id}:
+    get:
+      tags: [MP-Content]
+      operationId: mpGetActivityDetail
+      summary: 获取活动详情（含嘉宾、可复制地点与双模式正文；已下线返回 40400）
+      parameters:
+        - $ref: '#/components/parameters/XLangHeader'
+        - $ref: '#/components/parameters/IdPathParam'
+      responses:
+        '200':
+          description: 活动详情
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ResultEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/MpActivityDetailVO'
+
+  /api/mp/subscription/status:
+    get:
+      tags: [MP-Subscription]
+      operationId: mpGetSubscriptionStatus
+      summary: 查询当前匿名访客实时订阅态与服务号关注态（供 onShow 切回自动刷新与关闭弹窗）
+      security:
+        - MpAnonToken: []
+      responses:
+        '200':
+          description: 实时订阅状态
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ResultEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/MpSubscriptionStatusVO'
+
+  /api/mp/subscription/subscribe:
+    post:
+      tags: [MP-Subscription]
+      operationId: mpSubscribe
+      summary: 一键订阅（已关注老粉直通成功；未关注或无 UnionID 返回 30 天动态带参临时二维码）
+      security:
+        - MpAnonToken: []
+      parameters:
+        - $ref: '#/components/parameters/XLangHeader'
+      responses:
+        '200':
+          description: 订阅结果或动态引导二维码
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ResultEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/MpSubscribeActionVO'
+
+  /api/mp/subscription/unsubscribe:
+    post:
+      tags: [MP-Subscription]
+      operationId: mpUnsubscribe
+      summary: 取消更新提醒订阅
+      security:
+        - MpAnonToken: []
+      responses:
+        '200':
+          description: 已取消订阅
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResultVoid'
+
+  /api/mp/subscription/lang:
+    put:
+      tags: [MP-Subscription]
+      operationId: mpUpdatePreferredLang
+      summary: 静默同步访客偏好语种（用于按偏好语种推送模板消息）
+      security:
+        - MpAnonToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [lang]
+              properties:
+                lang:
+                  $ref: '#/components/schemas/LangCode'
+      responses:
+        '200':
+          description: 同步成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResultVoid'
+
+  /api/mp/contact:
+    get:
+      tags: [MP-Content]
+      operationId: mpGetContact
+      summary: 获取联系我们页数据（公众号静态码、邮箱、官网二维码与三语手风琴 FAQ）
+      parameters:
+        - $ref: '#/components/parameters/XLangHeader'
+      responses:
+        '200':
+          description: 联系我们数据
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ResultEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/MpContactVO'
+
+  /api/mp/legal/{docType}:
+    get:
+      tags: [MP-Content]
+      operationId: mpGetLegalDoc
+      summary: 获取合规声明全文（IMPORTANT_NOTICE / DISCLAIMER / PRIVACY_POLICY，缺失回退 zh-HK）
+      parameters:
+        - $ref: '#/components/parameters/XLangHeader'
+        - name: docType
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/LegalDocType'
+      responses:
+        '200':
+          description: 合规声明内容与版本号
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ResultEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/MpLegalDocVO'
+
+  # ===========================================================================
+  # 微信服务号回调 (/api/wx/callback/**，@RawResponse 原样文本返回)
+  # ===========================================================================
+  /api/wx/callback/mp:
+    get:
+      tags: [WeChat-Callback]
+      operationId: wxMpVerifyCallback
+      summary: 服务号服务器地址有效性验签（原样返回 echostr）
+      parameters:
+        - name: signature
+          in: query
+          required: true
+          schema: { type: string }
+        - name: timestamp
+          in: query
+          required: true
+          schema: { type: string }
+        - name: nonce
+          in: query
+          required: true
+          schema: { type: string }
+        - name: echostr
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 验签通过原样返回 echostr
+          content:
+            text/plain:
+              schema: { type: string }
+    post:
+      tags: [WeChat-Callback]
+      operationId: wxMpEventCallback
+      summary: 服务号事件回调（subscribe 含 qrscene_ 绑定、unsubscribe 实时更新；5 秒内原样返回 success）
+      requestBody:
+        required: true
+        content:
+          application/xml:
+            schema: { type: string }
+      responses:
+        '200':
+          description: 5 秒内快速应答 success
+          content:
+            text/plain:
+              schema: { type: string, example: success }
+
+  # ===========================================================================
+  # 管理后台 B 端 (/api/admin/**，单语言界面，三语内容维护)
+  # ===========================================================================
+  /api/admin/auth/login:
+    post:
+      tags: [Admin-Auth & Accounts]
+      operationId: adminLogin
+      summary: 管理员登录（连续失败 5 次锁定 15 分钟）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { type: string }
+                password: { type: string }
+      responses:
+        '200':
+          description: 登录成功返回 JWT 与管理员信息
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ResultEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/AdminLoginVO'
+
+  /api/admin/auth/logout:
+    post:
+      tags: [Admin-Auth & Accounts]
+      operationId: adminLogout
+      summary: 管理员退出登录（Redis 即时失效当前 JWT）
+      security:
+        - AdminBearerAuth: []
+      responses:
+        '200':
+          description: 退出成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResultVoid'
+
+  /api/admin/auth/password:
+    put:
+      tags: [Admin-Auth & Accounts]
+      operationId: adminChangePassword
+      summary: 修改当前管理员密码（递增 token_version 使旧 JWT 即刻失效）
+      security:
+        - AdminBearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [oldPassword, newPassword]
+              properties:
+                oldPassword: { type: string }
+                newPassword: { type: string, minLength: 8 }
+      responses:
+        '200':
+          description: 密码修改成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResultVoid'
+
+  /api/admin/auth/me:
+    get:
+      tags: [Admin-Auth & Accounts]
+      operationId: adminMe
+      summary: 获取当前登录管理员信息
+      security:
+        - AdminBearerAuth: []
+      responses:
+        '200':
+          description: 管理员信息
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ResultEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/AdminUserVO'
+
+  /api/admin/users:
+    get:
+      tags: [Admin-Auth & Accounts]
+      operationId: adminListUsers
+      summary: 管理员列表
+      security:
+        - AdminBearerAuth: []
+      responses:
+        '200':
+          description: 管理员列表
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ResultEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/AdminUserVO'
+    post:
+      tags: [Admin-Auth & Accounts]
+      operationId: adminCreateUser
+      summary: 新增管理员账号（单角色）
+      security:
+        - AdminBearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, displayName, password]
+              properties:
+                username: { type: string }
+                displayName: { type: string }
+                password: { type: string, minLength: 8 }
+      responses:
+        '200':
+          description: 创建成功返回 ID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResultStringId'
+
+  /api/admin/users/{id}/status:
+    put:
+      tags: [Admin-Auth & Accounts]
+      operationId: adminUpdateUserStatus
+      summary: 停用/启用管理员账号（禁止停用自身或最后一个有效管理员；停用即时失效旧 JWT）
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdPathParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status:
+                  type: integer
+                  enum: [0, 1]
+      responses:
+        '200':
+          description: 更新成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResultVoid'
+
+  /api/admin/operation-logs:
+    get:
+      tags: [Admin-Auth & Accounts]
+      operationId: adminListOperationLogs
+      summary: 分页查询操作审计日志
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - name: module
+          in: query
+          schema: { type: string }
+        - name: operatorName
+          in: query
+          schema: { type: string }
+        - name: startTime
+          in: query
+          schema: { type: string }
+        - name: endTime
+          in: query
+          schema: { type: string }
+        - $ref: '#/components/parameters/PageNoParam'
+        - $ref: '#/components/parameters/PageSizeParam'
+      responses:
+        '200':
+          description: 操作日志分页列表
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ResultEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/PageOperationLog'
+
+  /api/admin/files/upload:
+    post:
+      tags: [Admin-Media]
+      operationId: adminUploadFile
+      summary: 统一图片/视频上传（通过 FileStorageService 落至 LOCAL 或腾讯云 COS 公有读）
+      security:
+        - AdminBearerAuth: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, category]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                category:
+                  type: string
+                  enum: [banner, article, activity, video, qrcode, brand]
+      responses:
+        '200':
+          description: 上传成功返回对象键与公有访问 URL
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ResultEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/UploadedFileVO'
+
+  /api/admin/banners:
+    get:
+      tags: [Admin-Content]
+      operationId: adminListBanners
+      summary: 获取轮播图列表（按 sortOrder 升序）
+      security:
+        - AdminBearerAuth: []
+      responses:
+        '200':
+          description: 轮播图列表
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ResultEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/AdminBannerVO'
+    post:
+      tags: [Admin-Content]
+      operationId: adminCreateBanner
+      summary: 新增轮播图（校验启用轮播图最多 5 张）
+      security:
+        - AdminBearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminBannerSaveDTO'
+      responses:
+        '200':
+          description: 新增成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResultStringId'
+
+  /api/admin/banners/{id}:
+    put:
+      tags: [Admin-Content]
+      operationId: adminUpdateBanner
+      summary: 编辑轮播图
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdPathParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminBannerSaveDTO'
+      responses:
+        '200':
+          description: 编辑成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResultVoid'
+    delete:
+      tags: [Admin-Content]
+      operationId: adminDeleteBanner
+      summary: 删除轮播图
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdPathParam'
+      responses:
+        '200':
+          description: 删除成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResultVoid'
+
+  /api/admin/banners/sort:
+    put:
+      tags: [Admin-Content]
+      operationId: adminSortBanners
+      summary: 批量调整轮播图顺序
+      security:
+        - AdminBearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [orderedIds]
+              properties:
+                orderedIds:
+                  type: array
+                  items: { type: string }
+      responses:
+        '200':
+          description: 排序已更新
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResultVoid'
+
+  /api/admin/articles:
+    get:
+      tags: [Admin-Content]
+      operationId: adminListArticles
+      summary: 后台文章分页列表（含阅读量、已配置语种状态、首页置顶与推送标记）
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - name: keyword
+          in: query
+          schema: { type: string }
+        - name: columnCode
+          in: query
+          schema: { type: string }
+        - name: tagCode
+          in: query
+          schema: { type: string }
+        - name: sourceType
+          in: query
+          schema: { $ref: '#/components/schemas/ContentSourceType' }
+        - name: status
+          in: query
+          schema: { $ref: '#/components/schemas/PublishStatus' }
+        - $ref: '#/components/parameters/PageNoParam'
+        - $ref: '#/components/parameters/PageSizeParam'
+      responses:
+        '200':
+          description: 文章分页列表
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ResultEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/PageAdminArticleRow'
+    post:
+      tags: [Admin-Content]
+      operationId: adminCreateArticle
+      summary: 新建文章（一文三语 Tab，繁体中文必填，简/英选填）
+      security:
+        - AdminBearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminArticleSaveDTO'
+      responses:
+        '200':
+          description: 创建成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResultStringId'
+
+  /api/admin/articles/{id}:
+    get:
+      tags: [Admin-Content]
+      operationId: adminGetArticleDetail
+      summary: 获取文章后台编辑详情（含三语内容，用于编辑与 PC 手机框三语模拟预览）
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdPathParam'
+      responses:
+        '200':
+          description: 文章编辑详情
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ResultEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/AdminArticleDetailVO'
+    put:
+      tags: [Admin-Content]
+      operationId: adminUpdateArticle
+      summary: 编辑文章
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdPathParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminArticleSaveDTO'
+      responses:
+        '200':
+          description: 更新成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResultVoid'
+
+  /api/admin/articles/{id}/references:
+    get:
+      tags: [Admin-Content]
+      operationId: adminCheckArticleReferences
+      summary: 下线前检查文章是否正被首页轮播图或首页置顶引用
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdPathParam'
+      responses:
+        '200':
+          description: 引用检测结果
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ResultEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/ContentReferenceVO'
+
+  /api/admin/articles/{id}/status:
+    put:
+      tags: [Admin-Content]
+      operationId: adminUpdateArticleStatus
+      summary: 文章状态流转（草稿 / 发布 / 下线）
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdPathParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status:
+                  $ref: '#/components/schemas/PublishStatus'
+      responses:
+        '200':
+          description: 状态已更新
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResultVoid'
+
+  /api/admin/articles/{id}/pin:
+    put:
+      tags: [Admin-Content]
+      operationId: adminPinArticle
+      summary: 设置或取消文章首页置顶与排序
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdPathParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HomePinDTO'
+      responses:
+        '200':
+          description: 置顶状态已更新
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResultVoid'
+
+  /api/admin/activities:
+    get:
+      tags: [Admin-Content]
+      operationId: adminListActivities
+      summary: 后台活动分页列表（含自动归组状态、已配置语种与置顶标记）
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - name: keyword
+          in: query
+          schema: { type: string }
+        - name: group
+          in: query
+          schema: { $ref: '#/components/schemas/ActivityGroup' }
+        - name: status
+          in: query
+          schema: { $ref: '#/components/schemas/PublishStatus' }
+        - $ref: '#/components/parameters/PageNoParam'
+        - $ref: '#/components/parameters/PageSizeParam'
+      responses:
+        '200':
+          description: 活动分页列表
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ResultEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/PageAdminActivityRow'
+    post:
+      tags: [Admin-Content]
+      operationId: adminCreateActivity
+      summary: 新建活动（一活动三语 Tab，起止时间 UTC+8 驱动自动归组）
+      security:
+        - AdminBearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminActivitySaveDTO'
+      responses:
+        '200':
+          description: 创建成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResultStringId'
+
+  /api/admin/activities/{id}:
+    get:
+      tags: [Admin-Content]
+      operationId: adminGetActivityDetail
+      summary: 获取活动后台编辑详情（用于编辑与复用 PC 手机框三语模拟预览）
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdPathParam'
+      responses:
+        '200':
+          description: 活动编辑详情
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ResultEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/AdminActivityDetailVO'
+    put:
+      tags: [Admin-Content]
+      operationId: adminUpdateActivity
+      summary: 编辑活动
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdPathParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminActivitySaveDTO'
+      responses:
+        '200':
+          description: 更新成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResultVoid'
+
+  /api/admin/activities/{id}/references:
+    get:
+      tags: [Admin-Content]
+      operationId: adminCheckActivityReferences
+      summary: 下线前检查活动是否正被轮播图或首页置顶引用
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdPathParam'
+      responses:
+        '200':
+          description: 引用检测结果
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ResultEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/ContentReferenceVO'
+
+  /api/admin/activities/{id}/status:
+    put:
+      tags: [Admin-Content]
+      operationId: adminUpdateActivityStatus
+      summary: 活动状态流转（草稿 / 发布 / 下线）
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdPathParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status:
+                  $ref: '#/components/schemas/PublishStatus'
+      responses:
+        '200':
+          description: 状态已更新
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResultVoid'
+
+  /api/admin/activities/{id}/pin:
+    put:
+      tags: [Admin-Content]
+      operationId: adminPinActivity
+      summary: 设置或取消活动首页置顶与排序
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdPathParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HomePinDTO'
+      responses:
+        '200':
+          description: 置顶状态已更新
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResultVoid'
+
+  /api/admin/push/overview:
+    get:
+      tags: [Admin-Push & Fans]
+      operationId: adminGetPushOverview
+      summary: 推送操作台顶部概览（已订阅数 / 已关注数 / 实际可触达人数 / 老粉最近同步状态）
+      security:
+        - AdminBearerAuth: []
+      responses:
+        '200':
+          description: 推送概览统计
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ResultEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/AdminPushOverviewVO'
+
+  /api/admin/push/fans/sync:
+    post:
+      tags: [Admin-Push & Fans]
+      operationId: adminTriggerFansSync
+      summary: 手动触发存量服务号老粉丝 OpenID/UnionID 分批同步
+      security:
+        - AdminBearerAuth: []
+      responses:
+        '200':
+          description: 已受理异步同步任务
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResultVoid'
+
+  /api/admin/push/test:
+    post:
+      tags: [Admin-Push & Fans]
+      operationId: adminSendTestPush
+      summary: 发起内部测试推送（自选语种向指定测试服务号 OpenID 发送预览模板消息）
+      security:
+        - AdminBearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [articleId, lang, mpOpenId]
+              properties:
+                articleId: { type: string }
+                lang: { $ref: '#/components/schemas/LangCode' }
+                mpOpenId: { type: string }
+      responses:
+        '200':
+          description: 测试推送已发送
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResultStringId'
+
+  /api/admin/push/batches:
+    get:
+      tags: [Admin-Push & Fans]
+      operationId: adminListPushBatches
+      summary: 分页查询历史推送批次记录
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - name: pushType
+          in: query
+          schema:
+            type: string
+            enum: [FULL, TEST]
+        - $ref: '#/components/parameters/PageNoParam'
+        - $ref: '#/components/parameters/PageSizeParam'
+      responses:
+        '200':
+          description: 推送批次分页列表
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ResultEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/PagePushBatch'
+    post:
+      tags: [Admin-Push & Fans]
+      operationId: adminCreateFullPushBatch
+      summary: 发起全量模板消息推送（校验已发布、未成功全量推过与并发防重，MySQL 持久化状态机执行）
+      security:
+        - AdminBearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [articleId]
+              properties:
+                articleId: { type: string }
+      responses:
+        '200':
+          description: 批次创建成功并返回批次ID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResultStringId'
+
+  /api/admin/push/batches/{batchId}/details:
+    get:
+      tags: [Admin-Push & Fans]
+      operationId: adminListPushBatchDetails
+      summary: 查看单批次推送明细（支持按 FAILED 筛选）
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - name: batchId
+          in: path
+          required: true
+          schema: { type: string }
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [PENDING, SUCCESS, FAILED]
+        - $ref: '#/components/parameters/PageNoParam'
+        - $ref: '#/components/parameters/PageSizeParam'
+      responses:
+        '200':
+          description: 推送明细分页列表
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ResultEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/PagePushDetail'
+
+  /api/admin/push/batches/{batchId}/retry-failed:
+    post:
+      tags: [Admin-Push & Fans]
+      operationId: adminRetryFailedPushDetails
+      summary: 针对单批次失败用户发起一键补推
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - name: batchId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 补推任务已触发
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResultVoid'
+
+  /api/admin/site/config:
+    get:
+      tags: [Admin-Site & Legal]
+      operationId: adminGetSiteConfig
+      summary: 获取站点综合配置（首页品牌入口、联系信息、分语种品牌宣传视频、文章默认免责声明）
+      security:
+        - AdminBearerAuth: []
+      responses:
+        '200':
+          description: 站点配置
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ResultEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/AdminSiteConfigVO'
+    put:
+      tags: [Admin-Site & Legal]
+      operationId: adminUpdateSiteConfig
+      summary: 保存站点综合配置
+      security:
+        - AdminBearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminSiteConfigVO'
+      responses:
+        '200':
+          description: 保存成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResultVoid'
+
+  /api/admin/faqs:
+    get:
+      tags: [Admin-Site & Legal]
+      operationId: adminListFaqs
+      summary: 获取 FAQ 列表
+      security:
+        - AdminBearerAuth: []
+      responses:
+        '200':
+          description: FAQ 列表
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ResultEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/AdminFaqVO'
+    post:
+      tags: [Admin-Site & Legal]
+      operationId: adminCreateFaq
+      summary: 新增 FAQ（三语 Tab）
+      security:
+        - AdminBearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminFaqSaveDTO'
+      responses:
+        '200':
+          description: 创建成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResultStringId'
+
+  /api/admin/faqs/{id}:
+    put:
+      tags: [Admin-Site & Legal]
+      operationId: adminUpdateFaq
+      summary: 编辑 FAQ
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdPathParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminFaqSaveDTO'
+      responses:
+        '200':
+          description: 更新成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResultVoid'
+    delete:
+      tags: [Admin-Site & Legal]
+      operationId: adminDeleteFaq
+      summary: 删除 FAQ
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdPathParam'
+      responses:
+        '200':
+          description: 删除成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResultVoid'
+
+  /api/admin/faqs/sort:
+    put:
+      tags: [Admin-Site & Legal]
+      operationId: adminSortFaqs
+      summary: 批量调整 FAQ 顺序
+      security:
+        - AdminBearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [orderedIds]
+              properties:
+                orderedIds:
+                  type: array
+                  items: { type: string }
+      responses:
+        '200':
+          description: 排序已更新
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResultVoid'
+
+  /api/admin/legal-docs:
+    get:
+      tags: [Admin-Site & Legal]
+      operationId: adminListLegalDocs
+      summary: 获取全部合规声明文档（首屏重要声明 / 独立免责声明 / 隐私声明及版本号）
+      security:
+        - AdminBearerAuth: []
+      responses:
+        '200':
+          description: 合规声明列表
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ResultEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/AdminLegalDocVO'
+
+  /api/admin/legal-docs/{docType}:
+    put:
+      tags: [Admin-Site & Legal]
+      operationId: adminUpdateLegalDoc
+      summary: 编辑合规声明（支持 bumpVersion=true 递增版本号以重新触发小程序首屏确认弹窗）
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - name: docType
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/LegalDocType'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [titleI18n, contentI18n]
+              properties:
+                titleI18n:
+                  $ref: '#/components/schemas/I18nText'
+                contentI18n:
+                  $ref: '#/components/schemas/I18nText'
+                bumpVersion:
+                  type: boolean
+                  default: false
+                  description: 为 true 时递增版本号并触发小程序首屏免责声明重新确认
+      responses:
+        '200':
+          description: 保存成功返回最新版本号
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ResultEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        required: [version]
+                        properties:
+                          version: { type: integer }
+
+components:
+  securitySchemes:
+    MpAnonToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: 小程序静默 wx.login 换取的匿名会话 Token（仅携带匿名 ID / openId / 可选 unionId）
+    AdminBearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: 管理后台管理员 JWT（含 token_version，改密或停用经 Redis 即时失效）
+
+  parameters:
+    XLangHeader:
+      name: X-Lang
+      in: header
+      required: false
+      schema:
+        $ref: '#/components/schemas/LangCode'
+      description: 当前语种（缺失或非法默认回退 zh-HK）
+    IdPathParam:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+      description: BIGINT 主键（JSON 统一字符串传输防前端精度丢失）
+    PageNoParam:
+      name: pageNo
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    PageSizeParam:
+      name: pageSize
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+
+  schemas:
+    LangCode:
+      type: string
+      enum: [zh-HK, zh-CN, en]
+      default: zh-HK
+
+    ContentSourceType:
+      type: string
+      enum: [CMS, MP_ARTICLE]
+
+    PublishStatus:
+      type: string
+      enum: [DRAFT, PUBLISHED, OFFLINE]
+
+    ActivityGroup:
+      type: string
+      enum: [UPCOMING, PAST]
+
+    LegalDocType:
+      type: string
+      enum: [IMPORTANT_NOTICE, DISCLAIMER, PRIVACY_POLICY]
+
+    I18nText:
+      type: object
+      required: [zh-HK]
+      properties:
+        zh-HK: { type: string }
+        zh-CN: { type: string }
+        en: { type: string }
+
+    ResultEnvelope:
+      type: object
+      required: [code, message]
+      properties:
+        code: { type: integer, example: 0 }
+        message: { type: string, example: OK }
+        traceId: { type: string }
+
+    ResultVoid:
+      allOf:
+        - $ref: '#/components/schemas/ResultEnvelope'
+        - type: object
+          properties:
+            data: { nullable: true }
+
+    ResultStringId:
+      allOf:
+        - $ref: '#/components/schemas/ResultEnvelope'
+        - type: object
+          properties:
+            data: { type: string }
+
+    PageMeta:
+      type: object
+      required: [total, pageNo, pageSize]
+      properties:
+        total: { type: integer, format: int64 }
+        pageNo: { type: integer, format: int64 }
+        pageSize: { type: integer, format: int64 }
+
+    MpSilentLoginVO:
+      type: object
+      required: [token, subscribed, mpFollowed, preferredLang, noticeVersion]
+      properties:
+        token: { type: string }
+        subscribed: { type: boolean }
+        mpFollowed: { type: boolean }
+        preferredLang: { $ref: '#/components/schemas/LangCode' }
+        noticeVersion: { type: integer }
+
+    DictOptionVO:
+      type: object
+      required: [code, label]
+      properties:
+        code: { type: string }
+        label: { type: string }
+
+    MediaVideoVO:
+      type: object
+      properties:
+        videoUrl: { type: string }
+        posterUrl: { type: string }
+
+    MpBootstrapVO:
+      type: object
+      required: [lang, importantNotice, columns, tags, brandVideo]
+      properties:
+        lang: { $ref: '#/components/schemas/LangCode' }
+        importantNotice: { $ref: '#/components/schemas/MpLegalDocVO' }
+        columns:
+          type: array
+          items: { $ref: '#/components/schemas/DictOptionVO' }
+        tags:
+          type: array
+          items: { $ref: '#/components/schemas/DictOptionVO' }
+        brandVideo: { $ref: '#/components/schemas/MediaVideoVO' }
+
+    MpBannerVO:
+      type: object
+      required: [id, title, imageUrl, targetType, targetId]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        imageUrl: { type: string }
+        targetType: { type: string, enum: [ARTICLE, ACTIVITY] }
+        targetId: { type: string }
+
+    MpArticleSummaryVO:
+      type: object
+      required: [id, sourceType, columnCode, tagCode, title, coverUrl, publishDate, viewCount]
+      properties:
+        id: { type: string }
+        sourceType: { $ref: '#/components/schemas/ContentSourceType' }
+        columnCode: { type: string }
+        tagCode: { type: string }
+        title: { type: string }
+        coverUrl: { type: string }
+        publishDate: { type: string }
+        viewCount: { type: integer, format: int64 }
+
+    MpActivitySummaryVO:
+      type: object
+      required: [id, sourceType, title, coverUrl, startTime, endTime, location, group]
+      properties:
+        id: { type: string }
+        sourceType: { $ref: '#/components/schemas/ContentSourceType' }
+        title: { type: string }
+        coverUrl: { type: string }
+        startTime: { type: string }
+        endTime: { type: string }
+        location: { type: string }
+        group: { $ref: '#/components/schemas/ActivityGroup' }
+
+    MpBrandEntryVO:
+      type: object
+      required: [title, subtitle, imageUrl]
+      properties:
+        title: { type: string }
+        subtitle: { type: string }
+        imageUrl: { type: string }
+
+    MpHomeVO:
+      type: object
+      required: [banners, latestArticles, upcomingActivities, brandEntry]
+      properties:
+        banners:
+          type: array
+          items: { $ref: '#/components/schemas/MpBannerVO' }
+        latestArticles:
+          type: array
+          items: { $ref: '#/components/schemas/MpArticleSummaryVO' }
+        upcomingActivities:
+          type: array
+          items: { $ref: '#/components/schemas/MpActivitySummaryVO' }
+        brandEntry: { $ref: '#/components/schemas/MpBrandEntryVO' }
+
+    PageMpArticleSummary:
+      allOf:
+        - $ref: '#/components/schemas/PageMeta'
+        - type: object
+          required: [records]
+          properties:
+            records:
+              type: array
+              items: { $ref: '#/components/schemas/MpArticleSummaryVO' }
+
+    MpArticleDetailVO:
+      type: object
+      required: [id, sourceType, columnCode, tagCode, title, coverUrl, publishDate, viewCount, relatedArticles]
+      properties:
+        id: { type: string }
+        sourceType: { $ref: '#/components/schemas/ContentSourceType' }
+        columnCode: { type: string }
+        tagCode: { type: string }
+        title: { type: string }
+        coverUrl: { type: string }
+        publishDate: { type: string }
+        viewCount: { type: integer, format: int64 }
+        summary: { type: string }
+        contentHtml: { type: string }
+        disclaimerHtml: { type: string }
+        mpArticleUrl: { type: string }
+        relatedArticles:
+          type: array
+          description: 同栏目最新 2~3 篇当前语种已发布延伸阅读
+          items: { $ref: '#/components/schemas/MpArticleSummaryVO' }
+
+    PageMpActivitySummary:
+      allOf:
+        - $ref: '#/components/schemas/PageMeta'
+        - type: object
+          required: [records]
+          properties:
+            records:
+              type: array
+              items: { $ref: '#/components/schemas/MpActivitySummaryVO' }
+
+    ActivityGuestVO:
+      type: object
+      required: [name]
+      properties:
+        avatarUrl: { type: string }
+        name: { type: string }
+        title: { type: string }
+        bio: { type: string }
+
+    MpActivityDetailVO:
+      type: object
+      required: [id, sourceType, title, coverUrl, startTime, endTime, location, group, guests]
+      properties:
+        id: { type: string }
+        sourceType: { $ref: '#/components/schemas/ContentSourceType' }
+        title: { type: string }
+        coverUrl: { type: string }
+        startTime: { type: string }
+        endTime: { type: string }
+        location: { type: string }
+        group: { $ref: '#/components/schemas/ActivityGroup' }
+        guests:
+          type: array
+          items: { $ref: '#/components/schemas/ActivityGuestVO' }
+        contentHtml: { type: string }
+        mpArticleUrl: { type: string }
+
+    MpSubscriptionStatusVO:
+      type: object
+      required: [subscribed, mpFollowed, effective, preferredLang]
+      properties:
+        subscribed: { type: boolean }
+        mpFollowed: { type: boolean }
+        effective:
+          type: boolean
+          description: subscribed && mpFollowed，true 表示已进入可推送名单
+        preferredLang: { $ref: '#/components/schemas/LangCode' }
+
+    MpSubscribeActionVO:
+      type: object
+      required: [subscribed, mpFollowed, needFollow]
+      properties:
+        subscribed: { type: boolean }
+        mpFollowed: { type: boolean }
+        needFollow: { type: boolean }
+        followQrCodeUrl:
+          type: string
+          description: needFollow=true 时返回的服务号动态带参临时二维码图片 URL（30 天有效）
+        qrExpireAt: { type: string }
+
+    MpFaqVO:
+      type: object
+      required: [id, question, answer]
+      properties:
+        id: { type: string }
+        question: { type: string }
+        answer: { type: string }
+
+    MpContactVO:
+      type: object
+      required: [email, mpQrCodeUrl, websiteQrCodeUrl, faqs]
+      properties:
+        email: { type: string }
+        mpQrCodeUrl: { type: string }
+        websiteQrCodeUrl: { type: string }
+        faqs:
+          type: array
+          items: { $ref: '#/components/schemas/MpFaqVO' }
+
+    MpLegalDocVO:
+      type: object
+      required: [docType, version, title, content]
+      properties:
+        docType: { $ref: '#/components/schemas/LegalDocType' }
+        version: { type: integer }
+        title: { type: string }
+        content: { type: string }
+
+    AdminUserVO:
+      type: object
+      required: [id, username, displayName, status]
+      properties:
+        id: { type: string }
+        username: { type: string }
+        displayName: { type: string }
+        status: { type: integer, enum: [0, 1] }
+        lastLoginAt: { type: string }
+        lastLoginIp: { type: string }
+        createTime: { type: string }
+
+    AdminLoginVO:
+      type: object
+      required: [token, user]
+      properties:
+        token: { type: string }
+        user: { $ref: '#/components/schemas/AdminUserVO' }
+
+    OperationLogVO:
+      type: object
+      required: [id, module, action, requestUri, httpMethod, success, costMs, operateTime]
+      properties:
+        id: { type: string }
+        operatorId: { type: string }
+        operatorName: { type: string }
+        module: { type: string }
+        action: { type: string }
+        requestUri: { type: string }
+        httpMethod: { type: string }
+        clientIp: { type: string }
+        success: { type: boolean }
+        errorMessage: { type: string }
+        costMs: { type: integer, format: int64 }
+        operateTime: { type: string }
+
+    PageOperationLog:
+      allOf:
+        - $ref: '#/components/schemas/PageMeta'
+        - type: object
+          required: [records]
+          properties:
+            records:
+              type: array
+              items: { $ref: '#/components/schemas/OperationLogVO' }
+
+    UploadedFileVO:
+      type: object
+      required: [objectKey, publicUrl, contentType, size]
+      properties:
+        objectKey: { type: string }
+        publicUrl: { type: string }
+        contentType: { type: string }
+        size: { type: integer, format: int64 }
+
+    AdminBannerVO:
+      type: object
+      required: [id, titleI18n, imageUrlI18n, targetType, targetId, sortOrder, enabled]
+      properties:
+        id: { type: string }
+        titleI18n: { $ref: '#/components/schemas/I18nText' }
+        imageUrlI18n: { $ref: '#/components/schemas/I18nText' }
+        targetType: { type: string, enum: [ARTICLE, ACTIVITY] }
+        targetId: { type: string }
+        sortOrder: { type: integer }
+        enabled: { type: boolean }
+
+    AdminBannerSaveDTO:
+      type: object
+      required: [titleI18n, imageUrlI18n, targetType, targetId, enabled]
+      properties:
+        titleI18n: { $ref: '#/components/schemas/I18nText' }
+        imageUrlI18n: { $ref: '#/components/schemas/I18nText' }
+        targetType: { type: string, enum: [ARTICLE, ACTIVITY] }
+        targetId: { type: string }
+        sortOrder: { type: integer, default: 0 }
+        enabled: { type: boolean, default: true }
+
+    ArticleI18nInput:
+      type: object
+      required: [lang, title, coverUrl]
+      properties:
+        lang: { $ref: '#/components/schemas/LangCode' }
+        title: { type: string }
+        coverUrl: { type: string }
+        summary: { type: string }
+        contentHtml: { type: string }
+        disclaimerHtml: { type: string }
+        mpArticleUrl: { type: string }
+
+    AdminArticleSaveDTO:
+      type: object
+      required: [sourceType, columnCode, tagCode, publishDate, translations]
+      properties:
+        sourceType: { $ref: '#/components/schemas/ContentSourceType' }
+        columnCode: { type: string }
+        tagCode: { type: string }
+        publishDate: { type: string }
+        status: { $ref: '#/components/schemas/PublishStatus' }
+        translations:
+          type: array
+          minItems: 1
+          description: 至少包含 zh-HK 繁体中文版本
+          items: { $ref: '#/components/schemas/ArticleI18nInput' }
+
+    AdminArticleRowVO:
+      type: object
+      required: [id, sourceType, columnCode, tagCode, titleZhHk, publishDate, status, homePinned, viewCount, fullPushed, availableLangs]
+      properties:
+        id: { type: string }
+        sourceType: { $ref: '#/components/schemas/ContentSourceType' }
+        columnCode: { type: string }
+        tagCode: { type: string }
+        titleZhHk: { type: string }
+        publishDate: { type: string }
+        status: { $ref: '#/components/schemas/PublishStatus' }
+        homePinned: { type: boolean }
+        homePinSort: { type: integer }
+        viewCount: { type: integer, format: int64 }
+        fullPushed: { type: boolean }
+        availableLangs:
+          type: array
+          items: { $ref: '#/components/schemas/LangCode' }
+        updateTime: { type: string }
+
+    PageAdminArticleRow:
+      allOf:
+        - $ref: '#/components/schemas/PageMeta'
+        - type: object
+          required: [records]
+          properties:
+            records:
+              type: array
+              items: { $ref: '#/components/schemas/AdminArticleRowVO' }
+
+    AdminArticleDetailVO:
+      type: object
+      required: [id, sourceType, columnCode, tagCode, publishDate, status, homePinned, viewCount, fullPushed, translations]
+      properties:
+        id: { type: string }
+        sourceType: { $ref: '#/components/schemas/ContentSourceType' }
+        columnCode: { type: string }
+        tagCode: { type: string }
+        publishDate: { type: string }
+        status: { $ref: '#/components/schemas/PublishStatus' }
+        homePinned: { type: boolean }
+        homePinSort: { type: integer }
+        viewCount: { type: integer, format: int64 }
+        fullPushed: { type: boolean }
+        translations:
+          type: array
+          items: { $ref: '#/components/schemas/ArticleI18nInput' }
+
+    ActivityI18nInput:
+      type: object
+      required: [lang, title, coverUrl, location]
+      properties:
+        lang: { $ref: '#/components/schemas/LangCode' }
+        title: { type: string }
+        coverUrl: { type: string }
+        location: { type: string }
+        guests:
+          type: array
+          items: { $ref: '#/components/schemas/ActivityGuestVO' }
+        contentHtml: { type: string }
+        mpArticleUrl: { type: string }
+
+    AdminActivitySaveDTO:
+      type: object
+      required: [sourceType, startTime, endTime, translations]
+      properties:
+        sourceType: { $ref: '#/components/schemas/ContentSourceType' }
+        startTime: { type: string }
+        endTime: { type: string }
+        status: { $ref: '#/components/schemas/PublishStatus' }
+        translations:
+          type: array
+          minItems: 1
+          items: { $ref: '#/components/schemas/ActivityI18nInput' }
+
+    AdminActivityRowVO:
+      type: object
+      required: [id, sourceType, titleZhHk, startTime, endTime, group, status, homePinned, availableLangs]
+      properties:
+        id: { type: string }
+        sourceType: { $ref: '#/components/schemas/ContentSourceType' }
+        titleZhHk: { type: string }
+        startTime: { type: string }
+        endTime: { type: string }
+        group: { $ref: '#/components/schemas/ActivityGroup' }
+        status: { $ref: '#/components/schemas/PublishStatus' }
+        homePinned: { type: boolean }
+        homePinSort: { type: integer }
+        availableLangs:
+          type: array
+          items: { $ref: '#/components/schemas/LangCode' }
+
+    PageAdminActivityRow:
+      allOf:
+        - $ref: '#/components/schemas/PageMeta'
+        - type: object
+          required: [records]
+          properties:
+            records:
+              type: array
+              items: { $ref: '#/components/schemas/AdminActivityRowVO' }
+
+    AdminActivityDetailVO:
+      type: object
+      required: [id, sourceType, startTime, endTime, group, status, homePinned, translations]
+      properties:
+        id: { type: string }
+        sourceType: { $ref: '#/components/schemas/ContentSourceType' }
+        startTime: { type: string }
+        endTime: { type: string }
+        group: { $ref: '#/components/schemas/ActivityGroup' }
+        status: { $ref: '#/components/schemas/PublishStatus' }
+        homePinned: { type: boolean }
+        homePinSort: { type: integer }
+        translations:
+          type: array
+          items: { $ref: '#/components/schemas/ActivityI18nInput' }
+
+    ContentReferenceVO:
+      type: object
+      required: [referencedByBanner, homePinned]
+      properties:
+        referencedByBanner: { type: boolean }
+        bannerIds:
+          type: array
+          items: { type: string }
+        homePinned: { type: boolean }
+
+    HomePinDTO:
+      type: object
+      required: [pinned]
+      properties:
+        pinned: { type: boolean }
+        pinSort: { type: integer, default: 0 }
+
+    AdminPushOverviewVO:
+      type: object
+      required: [subscribedCount, mpFollowedCount, reachableCount, fansSyncStatus]
+      properties:
+        subscribedCount: { type: integer, format: int64 }
+        mpFollowedCount: { type: integer, format: int64 }
+        reachableCount: { type: integer, format: int64 }
+        lastFansSyncTime: { type: string, nullable: true }
+        lastFansSyncedCount: { type: integer, format: int64 }
+        fansSyncStatus: { type: string, enum: [IDLE, RUNNING] }
+
+    PushBatchVO:
+      type: object
+      required: [id, articleId, articleTitleZhHk, pushType, targetCount, successCount, failCount, status, operatorName, createTime]
+      properties:
+        id: { type: string }
+        articleId: { type: string }
+        articleTitleZhHk: { type: string }
+        pushType: { type: string, enum: [FULL, TEST] }
+        testLang: { $ref: '#/components/schemas/LangCode' }
+        targetCount: { type: integer }
+        successCount: { type: integer }
+        failCount: { type: integer }
+        status: { type: string, enum: [PENDING, PROCESSING, COMPLETED, PARTIAL_FAILED, FAILED] }
+        operatorName: { type: string }
+        startedAt: { type: string }
+        finishedAt: { type: string }
+        createTime: { type: string }
+
+    PagePushBatch:
+      allOf:
+        - $ref: '#/components/schemas/PageMeta'
+        - type: object
+          required: [records]
+          properties:
+            records:
+              type: array
+              items: { $ref: '#/components/schemas/PushBatchVO' }
+
+    PushDetailVO:
+      type: object
+      required: [id, batchId, mpOpenIdMasked, langUsed, titleSnapshot, status, retryCount]
+      properties:
+        id: { type: string }
+        batchId: { type: string }
+        mpOpenIdMasked: { type: string }
+        langUsed: { $ref: '#/components/schemas/LangCode' }
+        titleSnapshot: { type: string }
+        status: { type: string, enum: [PENDING, SUCCESS, FAILED] }
+        retryCount: { type: integer }
+        errorCode: { type: string }
+        errorMsg: { type: string }
+        sentAt: { type: string }
+
+    PagePushDetail:
+      allOf:
+        - $ref: '#/components/schemas/PageMeta'
+        - type: object
+          required: [records]
+          properties:
+            records:
+              type: array
+              items: { $ref: '#/components/schemas/PushDetailVO' }
+
+    AdminSiteConfigVO:
+      type: object
+      required: [homeBrandEntry, contactInfo, brandVideo, articleDefaultDisclaimer]
+      properties:
+        homeBrandEntry:
+          type: object
+          required: [title, subtitle, imageUrl]
+          properties:
+            title: { $ref: '#/components/schemas/I18nText' }
+            subtitle: { $ref: '#/components/schemas/I18nText' }
+            imageUrl: { $ref: '#/components/schemas/I18nText' }
+        contactInfo:
+          type: object
+          required: [email, mpQrCodeUrl, websiteQrCodeUrl]
+          properties:
+            email: { type: string }
+            mpQrCodeUrl: { type: string }
+            websiteQrCodeUrl: { type: string }
+        brandVideo:
+          type: object
+          required: [zh-HK]
+          properties:
+            zh-HK: { $ref: '#/components/schemas/MediaVideoVO' }
+            zh-CN: { $ref: '#/components/schemas/MediaVideoVO' }
+            en: { $ref: '#/components/schemas/MediaVideoVO' }
+        articleDefaultDisclaimer: { $ref: '#/components/schemas/I18nText' }
+
+    AdminFaqVO:
+      type: object
+      required: [id, questionI18n, answerI18n, sortOrder, enabled]
+      properties:
+        id: { type: string }
+        questionI18n: { $ref: '#/components/schemas/I18nText' }
+        answerI18n: { $ref: '#/components/schemas/I18nText' }
+        sortOrder: { type: integer }
+        enabled: { type: boolean }
+
+    AdminFaqSaveDTO:
+      type: object
+      required: [questionI18n, answerI18n, enabled]
+      properties:
+        questionI18n: { $ref: '#/components/schemas/I18nText' }
+        answerI18n: { $ref: '#/components/schemas/I18nText' }
+        sortOrder: { type: integer, default: 0 }
+        enabled: { type: boolean, default: true }
+
+    AdminLegalDocVO:
+      type: object
+      required: [docType, version, titleI18n, contentI18n]
+      properties:
+        docType: { $ref: '#/components/schemas/LegalDocType' }
+        version: { type: integer }
+        titleI18n: { $ref: '#/components/schemas/I18nText' }
+        contentI18n: { $ref: '#/components/schemas/I18nText' }
+        updateTime: { type: string }
