@@ -1,0 +1,38 @@
+# Maven & Java
+target/
+*.class
+*.jar
+*.war
+*.ear
+*.log
+hs_err_pid*
+replay_pid*
+
+# IDE
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.classpath
+.project
+.settings/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Local env & secrets
+.env
+.env.local
+.env.*.local
+application-secret.yml
+application-prod.yml
+*.pem
+*.key
+*.p12
+
+# Local storage & logs
+logs/
+data/
+uploads/
